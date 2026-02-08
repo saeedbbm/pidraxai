@@ -1,0 +1,14 @@
+{
+    "name": "@x/shared",
+    "private": true,
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "scripts": {
+      "build": "node -e \"const fs=require('fs');if(fs.existsSync('dist'))fs.rmSync('dist',{recursive:true})\" && tsc",
+      "dev": "tsc -w"
+    },
+    "dependencies": {
+      "zod": "^4.2.1"
+    }
+}

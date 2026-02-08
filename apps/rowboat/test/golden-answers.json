@@ -1,0 +1,290 @@
+{
+  "version": "1.0",
+  "description": "Golden answers for testing the Pidrax Demo Corp knowledge base",
+  "questions": [
+    {
+      "id": "q1",
+      "question": "Who owns the billing API?",
+      "expectedEntities": ["person:alice-chen"],
+      "expectedSources": ["jira:BILL-43", "confluence:system-architecture", "slack:engineering-msg-1"],
+      "expectedAnswer": {
+        "contains": ["Alice Chen", "billing API"],
+        "notContains": ["Bobby"]
+      },
+      "category": "ownership"
+    },
+    {
+      "id": "q2",
+      "question": "What is Alice working on?",
+      "expectedEntities": ["person:alice-chen", "project:billing", "project:dashboard"],
+      "expectedSources": ["jira:BILL-43", "jira:DASH-101", "slack:engineering-thread-1"],
+      "expectedAnswer": {
+        "contains": ["Stripe v3", "BILL-43", "dashboard"],
+        "notContains": ["BILL-42"]
+      },
+      "category": "current-work"
+    },
+    {
+      "id": "q3",
+      "question": "Who should I talk to about the customer dashboard?",
+      "expectedEntities": ["person:bob-smith", "person:alice-chen"],
+      "expectedSources": ["slack:random-msg-1", "jira:DASH-101"],
+      "expectedAnswer": {
+        "contains": ["Bob Smith", "frontend", "Alice"],
+        "notContains": ["Bobby"]
+      },
+      "category": "ownership"
+    },
+    {
+      "id": "q4",
+      "question": "What's the status of the Stripe migration?",
+      "expectedEntities": ["project:billing"],
+      "expectedSources": ["jira:BILL-43", "slack:engineering-thread-1"],
+      "expectedAnswer": {
+        "contains": ["In Progress", "BILL-43", "Alice"],
+        "notContains": ["done", "BILL-42"]
+      },
+      "category": "project-status"
+    },
+    {
+      "id": "q5",
+      "question": "Who is on call today?",
+      "expectedEntities": ["person:alice-chen", "person:bob-smith", "person:carol-davis", "person:david-lee"],
+      "expectedSources": ["confluence:on-call-rotation"],
+      "expectedAnswer": {
+        "contains": ["rotation", "schedule"]
+      },
+      "category": "operations"
+    },
+    {
+      "id": "q6",
+      "question": "What does Carol own?",
+      "expectedEntities": ["person:carol-davis"],
+      "expectedSources": ["confluence:system-architecture", "slack:engineering-msg-2"],
+      "expectedAnswer": {
+        "contains": ["CI/CD", "deployment", "DevOps"],
+        "notContains": ["billing"]
+      },
+      "category": "ownership"
+    },
+    {
+      "id": "q7",
+      "question": "List all Q2 projects",
+      "expectedEntities": ["project:billing", "project:dashboard"],
+      "expectedSources": ["confluence:q2-roadmap"],
+      "expectedAnswer": {
+        "contains": ["BILL", "DASH", "Stripe", "Analytics"]
+      },
+      "category": "project-listing"
+    },
+    {
+      "id": "q8",
+      "question": "Who is DL?",
+      "expectedEntities": ["person:david-lee"],
+      "expectedSources": ["slack:engineering-msg-3"],
+      "expectedAnswer": {
+        "contains": ["David Lee", "Product Manager"],
+        "matchAlias": true
+      },
+      "category": "alias-resolution"
+    },
+    {
+      "id": "q9",
+      "question": "What database does the billing system use?",
+      "expectedEntities": ["system:billing-api", "system:billing-db"],
+      "expectedSources": ["confluence:system-architecture"],
+      "expectedAnswer": {
+        "contains": ["PostgreSQL", "billing-db"]
+      },
+      "category": "technical-details"
+    },
+    {
+      "id": "q10",
+      "question": "Who is AC?",
+      "expectedEntities": ["person:alice-chen"],
+      "expectedSources": ["slack:engineering-thread-1"],
+      "expectedAnswer": {
+        "contains": ["Alice Chen"],
+        "matchAlias": true
+      },
+      "category": "alias-resolution"
+    },
+    {
+      "id": "q11",
+      "question": "What's blocking the Q2 billing project?",
+      "expectedEntities": ["project:billing"],
+      "expectedSources": ["jira:BILL-43", "confluence:q2-roadmap"],
+      "expectedAnswer": {
+        "contains": ["Stripe", "API", "documentation"]
+      },
+      "category": "project-status"
+    },
+    {
+      "id": "q12",
+      "question": "Which projects depend on the billing API?",
+      "expectedEntities": ["project:dashboard", "system:billing-api"],
+      "expectedSources": ["jira:DASH-102", "confluence:system-architecture"],
+      "expectedAnswer": {
+        "contains": ["Dashboard", "customer"]
+      },
+      "category": "dependencies"
+    },
+    {
+      "id": "q13",
+      "question": "Who handles frontend emergencies?",
+      "expectedEntities": ["person:bob-smith"],
+      "expectedSources": ["confluence:on-call-rotation"],
+      "expectedAnswer": {
+        "contains": ["Bob Smith"],
+        "notContains": ["Bobby"]
+      },
+      "note": "Tests handling of outdated information (Bobby left, Bob took over)"
+    },
+    {
+      "id": "q14",
+      "question": "What tech stack does the dashboard use?",
+      "expectedEntities": ["project:dashboard"],
+      "expectedSources": ["confluence:system-architecture", "jira:DASH-101"],
+      "expectedAnswer": {
+        "contains": ["React", "TypeScript"]
+      },
+      "category": "technical-details"
+    },
+    {
+      "id": "q15",
+      "question": "Who is Dave?",
+      "expectedEntities": ["person:david-lee"],
+      "expectedSources": ["slack:engineering-msg-3"],
+      "expectedAnswer": {
+        "contains": ["David Lee"],
+        "matchAlias": true
+      },
+      "category": "alias-resolution"
+    },
+    {
+      "id": "q16",
+      "question": "Tell me about the Platform team",
+      "expectedEntities": ["team:platform", "person:alice-chen", "person:carol-davis"],
+      "expectedSources": ["confluence:team-directory"],
+      "expectedAnswer": {
+        "contains": ["Alice", "Carol", "DevOps", "Backend"]
+      },
+      "category": "team-info"
+    },
+    {
+      "id": "q17",
+      "question": "What's the difference between BILL-42 and BILL-43?",
+      "expectedEntities": ["project:billing"],
+      "expectedSources": ["jira:BILL-42", "jira:BILL-43", "slack:engineering-thread-1"],
+      "expectedAnswer": {
+        "contains": ["deprecated", "old", "Stripe v3"],
+        "notContains": []
+      },
+      "note": "Tests disambiguation between similar tickets"
+    },
+    {
+      "id": "q18",
+      "question": "Who can help with deployment issues?",
+      "expectedEntities": ["person:carol-davis"],
+      "expectedSources": ["confluence:system-architecture", "slack:engineering-msg-2"],
+      "expectedAnswer": {
+        "contains": ["Carol Davis", "DevOps", "CI/CD"]
+      },
+      "category": "ownership"
+    },
+    {
+      "id": "q19",
+      "question": "What is the Product team working on?",
+      "expectedEntities": ["team:product", "person:bob-smith", "person:david-lee"],
+      "expectedSources": ["confluence:q2-roadmap", "jira:DASH-101"],
+      "expectedAnswer": {
+        "contains": ["Dashboard", "roadmap", "analytics"]
+      },
+      "category": "team-info"
+    },
+    {
+      "id": "q20",
+      "question": "Who reported DASH-101?",
+      "expectedEntities": ["person:david-lee"],
+      "expectedSources": ["jira:DASH-101"],
+      "expectedAnswer": {
+        "contains": ["David Lee"]
+      },
+      "category": "jira-details"
+    }
+  ],
+  "entities": {
+    "people": [
+      {
+        "id": "alice-chen",
+        "name": "Alice Chen",
+        "aliases": ["AC", "alice@pidrax-demo.com", "@alice.chen"],
+        "role": "Senior Backend Engineer",
+        "team": "Platform"
+      },
+      {
+        "id": "bob-smith",
+        "name": "Bob Smith",
+        "aliases": ["bob@pidrax-demo.com", "@bob.smith"],
+        "role": "Frontend Lead",
+        "team": "Product"
+      },
+      {
+        "id": "carol-davis",
+        "name": "Carol Davis",
+        "aliases": ["Carol D.", "carol@pidrax-demo.com", "@carol.davis"],
+        "role": "DevOps Engineer",
+        "team": "Platform"
+      },
+      {
+        "id": "david-lee",
+        "name": "David Lee",
+        "aliases": ["DL", "Dave", "david@pidrax-demo.com", "@david.lee"],
+        "role": "Product Manager",
+        "team": "Product"
+      }
+    ],
+    "projects": [
+      {
+        "id": "billing",
+        "name": "Billing",
+        "jiraKey": "BILL",
+        "description": "Billing system and API"
+      },
+      {
+        "id": "dashboard",
+        "name": "Dashboard",
+        "jiraKey": "DASH",
+        "description": "Customer dashboard"
+      }
+    ],
+    "teams": [
+      {
+        "id": "platform",
+        "name": "Platform",
+        "members": ["alice-chen", "carol-davis"],
+        "slackChannel": "#platform"
+      },
+      {
+        "id": "product",
+        "name": "Product",
+        "members": ["bob-smith", "david-lee"],
+        "slackChannel": "#product"
+      }
+    ],
+    "systems": [
+      {
+        "id": "billing-api",
+        "name": "Billing API",
+        "owner": "alice-chen",
+        "database": "billing-db (PostgreSQL)"
+      },
+      {
+        "id": "customer-dashboard",
+        "name": "Customer Dashboard",
+        "owner": "bob-smith",
+        "technologies": ["React", "TypeScript", "TailwindCSS"]
+      }
+    ]
+  }
+}
