@@ -16,6 +16,14 @@
  *   --interval <ms>     Run continuously with interval (default: one-shot)
  */
 
+// Load environment variables from .env file
+import * as dotenv from 'dotenv';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+
 import { parseArgs } from 'util';
 import { MongoDBOAuthTokensRepository } from '@/src/infrastructure/repositories/mongodb.oauth-tokens.repository';
 import { MongoDBKnowledgeDocumentsRepository } from '@/src/infrastructure/repositories/mongodb.knowledge-documents.repository';
@@ -63,8 +71,15 @@ interface SyncResult {
     duration: number;
 }
 
-async function syncProject(projectId: string, provider?: string): Promise<SyncResult[]> {
+interface SyncOptions {
+    provider?: string;
+    fullSync?: boolean;
+    messageDays?: number;
+}
+
+async function syncProject(projectId: string, options: SyncOptions = {}): Promise<SyncResult[]> {
     const results: SyncResult[] = [];
+    const { provider, fullSync = false, messageDays = 30 } = options;
     const providers = provider ? [provider] : ['slack', 'jira', 'confluence'];
 
     for (const p of providers) {
@@ -74,7 +89,11 @@ async function syncProject(projectId: string, provider?: string): Promise<SyncRe
             
             switch (p) {
                 case 'slack':
-                    stats = await slackSyncWorker.sync({ projectId });
+                    stats = await slackSyncWorker.sync({ 
+                        projectId,
+                        fullSync,
+                        messageDays,
+                    });
                     break;
                 case 'jira':
                     stats = await jiraSyncWorker.sync({ projectId });
@@ -105,7 +124,7 @@ async function syncProject(projectId: string, provider?: string): Promise<SyncRe
     return results;
 }
 
-async function syncAllProjects(provider?: string): Promise<void> {
+async function syncAllProjects(options: SyncOptions = {}): Promise<void> {
     logger.log('Fetching all projects with connected integrations...');
     
     // Get all projects with OAuth tokens
@@ -116,7 +135,7 @@ async function syncAllProjects(provider?: string): Promise<void> {
     
     for (const projectId of projectIds) {
         logger.log(`\n--- Syncing project ${projectId} ---`);
-        const results = await syncProject(projectId, provider);
+        const results = await syncProject(projectId, options);
         
         for (const result of results) {
             if (result.success) {
@@ -136,10 +155,12 @@ async function main(): Promise<void> {
             provider: { type: 'string' },
             all: { type: 'boolean' },
             interval: { type: 'string' },
+            fullSync: { type: 'boolean' },
+            messageDays: { type: 'string' },
         },
     });
 
-    const { projectId, provider, all, interval } = values;
+    const { projectId, provider, all, interval, fullSync, messageDays } = values;
 
     if (!projectId && !all) {
         console.error('Error: Either --projectId or --all is required');
@@ -151,12 +172,18 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
+    const syncOpts: SyncOptions = {
+        provider,
+        fullSync: fullSync ?? false,
+        messageDays: messageDays ? parseInt(messageDays, 10) : 30,
+    };
+
     const runSync = async () => {
         if (all) {
-            await syncAllProjects(provider);
+            await syncAllProjects(syncOpts);
         } else if (projectId) {
-            logger.log(`Syncing project ${projectId}`);
-            const results = await syncProject(projectId, provider);
+            logger.log(`Syncing project ${projectId}${fullSync ? ' (full sync)' : ''}`);
+            const results = await syncProject(projectId, syncOpts);
             
             for (const result of results) {
                 if (result.success) {

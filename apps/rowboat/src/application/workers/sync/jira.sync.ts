@@ -2,6 +2,8 @@ import { JiraClient } from "@/src/application/lib/integrations/atlassian";
 import { IOAuthTokensRepository } from "@/src/application/repositories/oauth-tokens.repository.interface";
 import { IKnowledgeDocumentsRepository } from "@/src/application/repositories/knowledge-documents.repository.interface";
 import { IKnowledgeEntitiesRepository } from "@/src/application/repositories/knowledge-entities.repository.interface";
+import { ISyncStateRepository } from "@/src/application/repositories/sync-state.repository.interface";
+import { MongoDBSyncStateRepository } from "@/src/infrastructure/repositories/mongodb.sync-state.repository";
 import { 
     JiraProjectType, 
     JiraIssueTypeSchema, 
@@ -9,6 +11,7 @@ import {
     AtlassianUserType,
 } from "@/src/application/lib/integrations/atlassian/types";
 import { PrefixLogger } from "@/app/lib/utils";
+import { embedKnowledgeDocuments, ensureKnowledgeCollection } from "@/src/application/lib/knowledge";
 
 export interface JiraSyncOptions {
     projectId: string;
@@ -18,12 +21,15 @@ export interface JiraSyncOptions {
     projectKeys?: string[];
     // Whether to sync comments
     includeComments?: boolean;
+    // Whether to generate embeddings (default: true)
+    generateEmbeddings?: boolean;
 }
 
 export class JiraSyncWorker {
     private oauthTokensRepository: IOAuthTokensRepository;
     private knowledgeDocumentsRepository: IKnowledgeDocumentsRepository;
     private knowledgeEntitiesRepository: IKnowledgeEntitiesRepository;
+    private syncStateRepository: ISyncStateRepository;
     private logger: PrefixLogger;
 
     constructor(
@@ -35,6 +41,7 @@ export class JiraSyncWorker {
         this.oauthTokensRepository = oauthTokensRepository;
         this.knowledgeDocumentsRepository = knowledgeDocumentsRepository;
         this.knowledgeEntitiesRepository = knowledgeEntitiesRepository;
+        this.syncStateRepository = new MongoDBSyncStateRepository();
         this.logger = logger || new PrefixLogger('jira-sync');
     }
 
@@ -43,11 +50,19 @@ export class JiraSyncWorker {
         projects: number;
         issues: number;
         comments: number;
+        embedded: number;
     }> {
-        const { projectId, issueDays = 7, projectKeys = [], includeComments = true } = options;
+        const { projectId, issueDays = 7, projectKeys = [], includeComments = true, generateEmbeddings = true } = options;
         
         this.logger.log(`Starting Jira sync for project ${projectId}`);
 
+        // Update sync state to 'syncing'
+        await this.syncStateRepository.upsert(projectId, 'jira', {
+            status: 'syncing',
+            lastError: null,
+        });
+
+        try {
         // Get OAuth token
         const token = await this.oauthTokensRepository.fetchByProjectAndProvider(projectId, 'atlassian');
         if (!token) {
@@ -59,6 +74,9 @@ export class JiraSyncWorker {
             throw new Error('Missing Atlassian cloudId');
         }
 
+        // Get site URL for constructing browse links
+        const siteUrl = token.metadata?.siteUrl || `https://your-site.atlassian.net`;
+
         const client = new JiraClient(token.accessToken, cloudId);
 
         let stats = {
@@ -66,7 +84,13 @@ export class JiraSyncWorker {
             projects: 0,
             issues: 0,
             comments: 0,
+            embedded: 0,
         };
+
+        // Ensure embedding collection exists
+        if (generateEmbeddings) {
+            await ensureKnowledgeCollection(this.logger);
+        }
 
         // Sync users
         this.logger.log('Syncing users...');
@@ -83,13 +107,48 @@ export class JiraSyncWorker {
         this.logger.log('Syncing issues...');
         const oldest = new Date();
         oldest.setDate(oldest.getDate() - issueDays);
-        const { issues, comments } = await this.syncIssues(client, projectId, oldest, projects, includeComments);
+        const { issues, comments } = await this.syncIssues(client, projectId, oldest, projects, includeComments, siteUrl);
         stats.issues = issues;
         stats.comments = comments;
         this.logger.log(`Synced ${stats.issues} issues and ${stats.comments} comments`);
 
+        // Generate embeddings for all Jira documents
+        if (generateEmbeddings) {
+            this.logger.log(`Fetching all Jira documents for embedding...`);
+            const { items: jiraDocs } = await this.knowledgeDocumentsRepository.findByProjectAndProvider(projectId, 'jira');
+            
+            if (jiraDocs.length > 0) {
+                this.logger.log(`Generating embeddings for ${jiraDocs.length} documents...`);
+                const embeddingResults = await embedKnowledgeDocuments(jiraDocs, this.logger);
+                stats.embedded = embeddingResults.filter(r => r.success).reduce((sum, r) => sum + r.chunksCreated, 0);
+                this.logger.log(`Created ${stats.embedded} embedding chunks`);
+            }
+        }
+
+        // Update sync state on success
+        this.logger.log(`Updating sync state: totalDocuments=${stats.projects + stats.issues + stats.comments}, totalEmbeddings=${stats.embedded}`);
+        await this.syncStateRepository.upsert(projectId, 'jira', {
+            status: 'idle',
+            lastSyncedAt: new Date().toISOString(),
+            totalDocuments: stats.projects + stats.issues + stats.comments,
+            totalEmbeddings: stats.embedded,
+            lastError: null,
+            consecutiveErrors: 0,
+        });
+        this.logger.log(`Sync state updated successfully`);
+
         this.logger.log(`Jira sync completed for project ${projectId}`);
         return stats;
+        } catch (error) {
+            // Update sync state on error
+            const prevState = await this.syncStateRepository.fetch(projectId, 'jira');
+            await this.syncStateRepository.upsert(projectId, 'jira', {
+                status: 'error',
+                lastError: String(error),
+                consecutiveErrors: (prevState?.consecutiveErrors || 0) + 1,
+            });
+            throw error;
+        }
     }
 
     private async syncUsers(client: JiraClient, projectId: string): Promise<number> {
@@ -284,7 +343,8 @@ export class JiraSyncWorker {
         projectId: string,
         oldest: Date,
         projects: JiraProjectType[],
-        includeComments: boolean
+        includeComments: boolean,
+        siteUrl: string
     ): Promise<{ issues: number; comments: number }> {
         let issueCount = 0;
         let commentCount = 0;
@@ -295,9 +355,15 @@ export class JiraSyncWorker {
             ? `project IN (${projectKeys.join(',')}) AND updated >= "${oldest.toISOString().split('T')[0]}" ORDER BY updated DESC`
             : `updated >= "${oldest.toISOString().split('T')[0]}" ORDER BY updated DESC`;
 
-        for await (const issue of client.searchAllIssues(jql)) {
+        const issueFields = [
+            'summary', 'description', 'status', 'issuetype', 'priority', 
+            'assignee', 'reporter', 'creator', 'created', 'updated', 
+            'labels', 'project', 'parent', 'subtasks', 'comment'
+        ];
+        
+        for await (const issue of client.searchAllIssues(jql, { fields: issueFields })) {
             try {
-                await this.upsertJiraIssue(projectId, issue);
+                await this.upsertJiraIssue(projectId, issue, siteUrl);
                 issueCount++;
 
                 // Sync comments if requested
@@ -315,12 +381,16 @@ export class JiraSyncWorker {
         return { issues: issueCount, comments: commentCount };
     }
 
-    private async upsertJiraIssue(projectId: string, issue: JiraIssueTypeSchema): Promise<void> {
+    private async upsertJiraIssue(projectId: string, issue: JiraIssueTypeSchema, siteUrl: string): Promise<void> {
         const sourceId = issue.id;
         
         const existing = await this.knowledgeDocumentsRepository.findBySourceId(projectId, 'jira', sourceId);
         
         const content = this.formatIssueContent(issue);
+        
+        // Construct issue URL using the site URL
+        const issueUrl = `${siteUrl}/browse/${issue.key}`;
+        
         const metadata = {
             issueId: issue.id,
             issueKey: issue.key,
@@ -335,6 +405,7 @@ export class JiraSyncWorker {
             reporterName: issue.fields.reporter?.displayName,
             labels: issue.fields.labels,
             linkedIssues: this.extractLinkedIssues(issue),
+            url: issueUrl,
         };
 
         const sourceUpdatedAt = issue.fields.updated || new Date().toISOString();

@@ -3,11 +3,13 @@ import { MongoDBOAuthTokensRepository } from "@/src/infrastructure/repositories/
 import { container } from "@/di/container";
 import { IProjectsRepository } from "@/src/application/repositories/projects.repository.interface";
 import { db } from "@/app/lib/mongodb";
+import { getValidAtlassianToken } from "@/src/application/lib/integrations/atlassian";
 
 /**
  * GET /api/c/[projectId]/oauth-tokens
  * 
  * Returns the OAuth tokens connected for a project.
+ * Automatically refreshes expired Atlassian tokens.
  */
 export async function GET(
     req: NextRequest,
@@ -23,7 +25,13 @@ export async function GET(
             return Response.json({ error: "Project not found" }, { status: 404 });
         }
 
-        // Get tokens from database
+        // Try to refresh Atlassian token if expired
+        // This happens in the background - if it fails, we still return the old token
+        await getValidAtlassianToken(projectId).catch(err => {
+            console.error("Failed to refresh Atlassian token:", err);
+        });
+
+        // Get tokens from database (will have refreshed token if applicable)
         const tokens = await db.collection('oauth_tokens')
             .find({ projectId })
             .toArray();
@@ -31,6 +39,8 @@ export async function GET(
         // Convert to a map by provider
         const tokensMap: Record<string, any> = {};
         for (const token of tokens) {
+            const isExpired = token.expiresAt && new Date(token.expiresAt) < new Date();
+            
             tokensMap[token.provider] = {
                 id: token._id.toString(),
                 provider: token.provider,
@@ -38,6 +48,9 @@ export async function GET(
                 metadata: token.metadata,
                 createdAt: token.createdAt,
                 updatedAt: token.updatedAt,
+                expiresAt: token.expiresAt,
+                isExpired: isExpired,
+                hasRefreshToken: !!token.refreshToken,
             };
         }
 

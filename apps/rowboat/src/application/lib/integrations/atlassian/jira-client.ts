@@ -47,6 +47,11 @@ export class JiraClient {
             url += `?${searchParams.toString()}`;
         }
 
+        console.log(`[JiraClient] ${method} ${url}`);
+        if (body) {
+            console.log('[JiraClient] Request body:', JSON.stringify(body));
+        }
+        
         const response = await fetch(url, {
             method,
             headers: {
@@ -56,6 +61,8 @@ export class JiraClient {
             },
             ...(body ? { body: JSON.stringify(body) } : {}),
         });
+        
+        console.log(`[JiraClient] Response status: ${response.status}`);
 
         // Handle rate limiting
         if (response.status === 429) {
@@ -75,7 +82,9 @@ export class JiraClient {
             return {} as T;
         }
 
-        return JSON.parse(text) as T;
+        const parsed = JSON.parse(text);
+        console.log('[JiraClient] Response keys:', Object.keys(parsed));
+        return parsed as T;
     }
 
     /**
@@ -99,6 +108,8 @@ export class JiraClient {
 
     /**
      * Search issues using JQL
+     * Note: Uses the new /search/jql endpoint (the old /search was deprecated)
+     * Trying GET with query parameters as POST was returning 400
      */
     async searchIssues(
         jql: string,
@@ -106,19 +117,30 @@ export class JiraClient {
             startAt?: number;
             maxResults?: number;
             fields?: string[];
-            expand?: string[];
+            expand?: string;  // Should be comma-separated string
         } = {}
     ): Promise<JiraSearchResponseType> {
         const { startAt = 0, maxResults = 50, fields, expand } = options;
         
-        return await this.request<JiraSearchResponseType>('/search', {
-            params: {
-                jql,
-                startAt,
-                maxResults,
-                fields: fields?.join(',') || 'summary,description,status,issuetype,priority,assignee,reporter,creator,created,updated,labels,project,parent,comment',
-                expand: expand?.join(',') || 'changelog',
-            },
+        // Use GET with query parameters
+        const params: Record<string, any> = {
+            jql,
+            startAt,
+            maxResults,
+        };
+        
+        // Fields as comma-separated string for query params
+        if (fields && fields.length > 0) {
+            params.fields = fields.join(',');
+        }
+        
+        if (expand) {
+            params.expand = expand;
+        }
+        
+        return await this.request<JiraSearchResponseType>('/search/jql', {
+            method: 'GET',
+            params,
         });
     }
 
@@ -129,7 +151,7 @@ export class JiraClient {
         jql: string,
         options: {
             fields?: string[];
-            expand?: string[];
+            expand?: string;  // Should be comma-separated string
         } = {}
     ): AsyncGenerator<JiraIssueTypeSchema> {
         let startAt = 0;
@@ -143,7 +165,7 @@ export class JiraClient {
                 ...options,
             });
 
-            total = response.total;
+            total = response.total ?? 0;
 
             for (const issue of response.issues) {
                 yield issue;
@@ -207,7 +229,7 @@ export class JiraClient {
 
         while (startAt < total) {
             const response = await this.getIssueComments(issueKeyOrId, { startAt, maxResults });
-            total = response.total;
+            total = response.total ?? 0;
             allComments.push(...response.comments);
             startAt += response.comments.length;
 

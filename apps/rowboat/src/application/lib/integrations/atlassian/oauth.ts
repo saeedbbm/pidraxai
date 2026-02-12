@@ -35,18 +35,50 @@ export function getAtlassianOAuthConfig(): AtlassianOAuthConfig {
         clientSecret,
         redirectUri,
         scopes: [
-            // Jira scopes
-            'read:jira-work',
-            'read:jira-user',
-            'write:jira-work',
-            // Confluence scopes
-            'read:confluence-content.all',
-            'read:confluence-content.summary',
-            'write:confluence-content',
-            'read:confluence-space.summary',
-            'read:confluence-user',
-            // Offline access for refresh tokens
-            'offline_access',
+            // ==================
+            // JIRA SCOPES (Classic)
+            // ==================
+            'read:jira-work',        // Read issues, projects, boards, sprints
+            'read:jira-user',        // Read user info
+            'write:jira-work',       // Create/edit issues, comments, worklogs
+            'manage:jira-project',   // Manage project settings
+            
+            // ==================
+            // CONFLUENCE SCOPES (Granular - required for v2 API)
+            // ==================
+            // Read scopes
+            'read:space:confluence',              // Read spaces
+            'read:space-details:confluence',      // Read space details
+            'read:page:confluence',               // Read pages
+            'read:content:confluence',            // Read content
+            'read:content-details:confluence',    // Read content details
+            'read:blogpost:confluence',           // Read blog posts
+            'read:custom-content:confluence',     // Read custom content
+            'read:attachment:confluence',         // Read attachments
+            'read:comment:confluence',            // Read comments
+            'read:template:confluence',           // Read templates
+            'read:label:confluence',              // Read labels
+            'read:watcher:confluence',            // Read watchers
+            'read:group:confluence',              // Read groups
+            'read:relation:confluence',           // Read relations
+            'read:permission:confluence',         // Read permissions
+            'read:user:confluence',               // Read user details
+            'read:analytics.content:confluence',  // Read content analytics
+            'read:email-address:confluence',      // Read email addresses
+            // Write scopes
+            'write:page:confluence',              // Create/edit pages
+            'write:content:confluence',           // Create/edit content
+            'write:blogpost:confluence',          // Create/edit blog posts
+            'write:custom-content:confluence',    // Create/edit custom content
+            'write:attachment:confluence',        // Upload attachments
+            'write:comment:confluence',           // Create/edit comments
+            'write:label:confluence',             // Create/edit labels
+            'write:watcher:confluence',           // Manage watchers
+            
+            // ==================
+            // OFFLINE ACCESS
+            // ==================
+            'offline_access',        // Get refresh tokens
         ],
     };
 }

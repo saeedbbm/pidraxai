@@ -45,6 +45,8 @@ async function searchKnowledgeBase(projectId: string, query: string): Promise<Ar
     title: string;
     content: string;
     score: number;
+    documentId: string;
+    metadata: Record<string, any>;
 }>> {
     try {
         const { embedding } = await embed({
@@ -52,24 +54,27 @@ async function searchKnowledgeBase(projectId: string, query: string): Promise<Ar
             value: query,
         });
 
-        const searchResults = await qdrantClient.query('embeddings', {
-            query: embedding,
+        // Search the knowledge_embeddings collection (NOT the legacy 'embeddings' collection)
+        const searchResults = await qdrantClient.search('knowledge_embeddings', {
+            vector: embedding,
             filter: {
                 must: [
                     { key: 'projectId', match: { value: projectId } },
                 ],
             },
-            limit: 5,
+            limit: 10,
             with_payload: true,
         });
 
-        return searchResults.points.map((point: any) => ({
+        return searchResults.map((point: any) => ({
             sourceId: point.payload?.sourceId || '',
             provider: point.payload?.provider || '',
             sourceType: point.payload?.sourceType || '',
             title: point.payload?.title || '',
             content: point.payload?.content || '',
             score: point.score || 0,
+            documentId: point.payload?.documentId || '',
+            metadata: point.payload?.metadata || {},
         }));
     } catch (error) {
         console.error('RAG search error:', error);
@@ -115,11 +120,12 @@ async function runTest(projectId: string, goldenAnswers: GoldenAnswer[]): Promis
         for (const result of ragResults) {
             coverageTracker.addSourceConsulted(
                 result.provider,
-                result.sourceId,
+                result.sourceId || result.documentId,
                 result.sourceType,
                 result.title,
                 result.score
             );
+            console.log(`    ${result.provider}/${result.sourceType}: "${result.title?.substring(0, 50)}" (score: ${result.score.toFixed(3)})`);
         }
 
         // Search entities

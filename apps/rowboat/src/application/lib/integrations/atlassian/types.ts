@@ -131,12 +131,15 @@ export const JiraComment = z.object({
 
 export type JiraCommentType = z.infer<typeof JiraComment>;
 
+// New /search/jql API returns different format than old /search
 export const JiraSearchResponse = z.object({
-    expand: z.string().optional(),
-    startAt: z.number(),
-    maxResults: z.number(),
-    total: z.number(),
     issues: z.array(JiraIssue),
+    isLast: z.boolean().optional(),
+    // Old API fields (may not be present in new API)
+    expand: z.string().optional(),
+    startAt: z.number().optional(),
+    maxResults: z.number().optional(),
+    total: z.number().optional(),
 });
 
 export type JiraSearchResponseType = z.infer<typeof JiraSearchResponse>;

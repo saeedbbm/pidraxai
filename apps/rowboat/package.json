@@ -14,6 +14,7 @@
     "jobs-worker": "tsx app/scripts/jobs-worker.ts",
     "sync-worker": "tsx app/scripts/sync-worker.ts",
     "test:integration": "tsx test/integration-test.ts",
+    "test:bot-contamination": "tsx test/bot-contamination-test.ts",
     "mongodb-drop-indexes": "tsx app/scripts/mongodb-drop-indexes.ts",
     "mongodb-ensure-indexes": "tsx app/scripts/mongodb-ensure-indexes.ts"
   },

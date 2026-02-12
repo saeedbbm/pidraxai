@@ -5,6 +5,8 @@ import {
 } from './types';
 import { atlassianRateLimiter } from './rate-limiter';
 
+// Using v2 API - requires granular OAuth scopes:
+// read:space:confluence, read:page:confluence, write:page:confluence
 const CONFLUENCE_API_VERSION = 'v2';
 
 export class ConfluenceClient {
@@ -77,12 +79,14 @@ export class ConfluenceClient {
     }
 
     /**
-     * List all spaces
+     * List all spaces (v2 API - requires granular scopes)
      */
     async listSpaces(cursor?: string, limit: number = 25): Promise<{ 
         spaces: ConfluenceSpaceType[]; 
         nextCursor?: string;
     }> {
+        console.log(`[ConfluenceClient] GET ${this.baseUrl}/spaces`);
+        
         const response = await this.request<{
             results: ConfluenceSpaceType[];
             _links?: { next?: string };
@@ -93,6 +97,8 @@ export class ConfluenceClient {
             },
         });
 
+        console.log(`[ConfluenceClient] listSpaces returned ${response.results?.length || 0} spaces`);
+
         // Extract cursor from next link if present
         let nextCursor: string | undefined;
         if (response._links?.next) {
@@ -101,7 +107,7 @@ export class ConfluenceClient {
         }
 
         return {
-            spaces: response.results,
+            spaces: response.results || [],
             nextCursor,
         };
     }
@@ -121,14 +127,15 @@ export class ConfluenceClient {
     }
 
     /**
-     * Get a single space
+     * Get a single space by ID
      */
     async getSpace(spaceId: string): Promise<ConfluenceSpaceType> {
+        console.log(`[ConfluenceClient] GET ${this.baseUrl}/spaces/${spaceId}`);
         return await this.request<ConfluenceSpaceType>(`/spaces/${spaceId}`);
     }
 
     /**
-     * List pages in a space
+     * List pages in a space (v2 API)
      */
     async listPages(
         options: {
@@ -149,17 +156,21 @@ export class ConfluenceClient {
             limit,
             status,
             sort,
-            'body-format': 'storage', // Get the storage format (HTML-like)
+            'body-format': 'storage',
         };
 
         if (spaceId) {
             params['space-id'] = spaceId;
         }
 
+        console.log(`[ConfluenceClient] GET ${this.baseUrl}/pages with spaceId=${spaceId}`);
+
         const response = await this.request<{
             results: ConfluencePageType[];
             _links?: { next?: string };
         }>('/pages', { params });
+
+        console.log(`[ConfluenceClient] listPages returned ${response.results?.length || 0} pages`);
 
         // Extract cursor from next link if present
         let nextCursor: string | undefined;
@@ -169,7 +180,7 @@ export class ConfluenceClient {
         }
 
         return {
-            pages: response.results,
+            pages: response.results || [],
             nextCursor,
         };
     }
@@ -192,16 +203,17 @@ export class ConfluenceClient {
     }
 
     /**
-     * Get a single page
+     * Get a single page (v2 API)
      */
     async getPage(pageId: string, bodyFormat: 'storage' | 'atlas_doc_format' | 'view' = 'storage'): Promise<ConfluencePageType> {
+        console.log(`[ConfluenceClient] GET ${this.baseUrl}/pages/${pageId}`);
         return await this.request<ConfluencePageType>(`/pages/${pageId}`, {
             params: { 'body-format': bodyFormat },
         });
     }
 
     /**
-     * Get child pages of a page
+     * Get child pages of a page (v2 API)
      */
     async getChildPages(
         parentId: string,
@@ -211,6 +223,8 @@ export class ConfluenceClient {
         pages: ConfluencePageType[]; 
         nextCursor?: string;
     }> {
+        console.log(`[ConfluenceClient] GET ${this.baseUrl}/pages/${parentId}/children`);
+        
         const response = await this.request<{
             results: ConfluencePageType[];
             _links?: { next?: string };
@@ -226,7 +240,7 @@ export class ConfluenceClient {
         }
 
         return {
-            pages: response.results,
+            pages: response.results || [],
             nextCursor,
         };
     }
@@ -315,7 +329,7 @@ export class ConfluenceClient {
     }
 
     /**
-     * Create a page
+     * Create a page (v2 API)
      */
     async createPage(data: {
         spaceId: string;
@@ -323,6 +337,8 @@ export class ConfluenceClient {
         body: string;
         parentId?: string;
     }): Promise<ConfluencePageType> {
+        console.log(`[ConfluenceClient] POST ${this.baseUrl}/pages`);
+        
         return await this.request<ConfluencePageType>('/pages', {
             method: 'POST',
             body: {
@@ -339,7 +355,7 @@ export class ConfluenceClient {
     }
 
     /**
-     * Update a page
+     * Update a page (v2 API)
      */
     async updatePage(
         pageId: string,
@@ -349,6 +365,8 @@ export class ConfluenceClient {
             version: number; // Current version number (will be incremented)
         }
     ): Promise<ConfluencePageType> {
+        console.log(`[ConfluenceClient] PUT ${this.baseUrl}/pages/${pageId}`);
+        
         const updateBody: Record<string, any> = {
             id: pageId,
             status: 'current',

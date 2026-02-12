@@ -256,6 +256,31 @@ export class MongoDBKnowledgeDocumentsRepository implements IKnowledgeDocumentsR
         await this.collection.deleteMany({ projectId, provider });
     }
 
+    async findByProjectAndProvider(
+        projectId: string,
+        provider: string,
+        options: { limit?: number } = {}
+    ): Promise<{ items: z.infer<typeof KnowledgeDocument>[] }> {
+        const { limit = 1000 } = options;
+
+        const results = await this.collection
+            .find({
+                projectId,
+                provider,
+                deletedAt: { $exists: false },
+            })
+            .sort({ _id: -1 })
+            .limit(limit)
+            .toArray();
+
+        const items = results.map(doc => {
+            const { _id, ...rest } = doc;
+            return { ...rest, id: _id.toString() };
+        });
+
+        return { items };
+    }
+
     async countByProjectId(
         projectId: string,
         options: { provider?: string; embeddingStatus?: string } = {}

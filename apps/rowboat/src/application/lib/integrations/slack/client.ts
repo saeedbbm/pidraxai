@@ -18,9 +18,11 @@ const ENDPOINT_TIERS: Record<string, SlackApiTier> = {
     'users.list': 2,
     'users.info': 4,
     'conversations.list': 2,
+    'conversations.info': 3,
     'conversations.history': 3,
     'conversations.replies': 3,
     'conversations.members': 3,
+    'conversations.join': 3,
     'chat.postMessage': 1,
 };
 
@@ -308,5 +310,51 @@ export class SlackClient {
             { user: userId }
         );
         return response.user;
+    }
+
+    /**
+     * Get channel info
+     */
+    async getChannelInfo(channelId: string): Promise<SlackChannelType> {
+        const response = await this.request<{ channel: SlackChannelType }>(
+            'conversations.info',
+            { channel: channelId }
+        );
+        return response.channel;
+    }
+
+    /**
+     * Join a channel
+     */
+    async joinChannel(channelId: string): Promise<{ channel: SlackChannelType }> {
+        const response = await this.request<{ channel: SlackChannelType }>(
+            'conversations.join',
+            { channel: channelId },
+            'POST'
+        );
+        return { channel: response.channel };
+    }
+
+    /**
+     * Auto-join all public channels
+     * Useful for ensuring the bot can read message history
+     */
+    async joinAllPublicChannels(): Promise<{ joined: number; failed: number }> {
+        let joined = 0;
+        let failed = 0;
+
+        for await (const channel of this.listAllChannels('public_channel')) {
+            if (channel.is_member) continue; // Already a member
+            
+            try {
+                await this.joinChannel(channel.id);
+                joined++;
+            } catch (error) {
+                // Silently fail for channels we can't join
+                failed++;
+            }
+        }
+
+        return { joined, failed };
     }
 }

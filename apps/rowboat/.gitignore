@@ -5,9 +5,11 @@
 /.pnp
 .pnp.js
 .yarn/install-state.gz
-
+/evaluations/venv/*
 # testing
 /coverage
+cloudflared.exe
+.env
 
 # next.js
 /.next/

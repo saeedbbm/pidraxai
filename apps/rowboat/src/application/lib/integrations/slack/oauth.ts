@@ -38,14 +38,38 @@ export function getSlackOAuthConfig(): SlackOAuthConfig {
         clientSecret,
         redirectUri,
         scopes: [
+            // Read channels - MUST MATCH what you added in Slack App settings
             'channels:history',
             'channels:read',
+            'channels:join',
+            // Read private channels (groups)
             'groups:history',
             'groups:read',
+            // Read DMs
+            'im:history',
+            'im:read',
+            'im:write',
+            // Read multi-person DMs
+            'mpim:history',
+            'mpim:read',
+            'mpim:write',
+            // Users
             'users:read',
             'users:read.email',
+            'users.profile:read',
+            'team:read',
+            // Write messages
             'chat:write',
-            'im:history',
+            'chat:write.public',
+            // Reactions & files
+            'reactions:read',
+            'reactions:write',
+            'files:read',
+            'links:read',
+            // Pins & bookmarks
+            'pins:read',
+            'bookmarks:read',
+            // Bot mentions
             'app_mentions:read',
         ],
     };

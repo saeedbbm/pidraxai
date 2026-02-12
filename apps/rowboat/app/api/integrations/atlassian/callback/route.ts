@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { exchangeAtlassianCodeForTokens, getAtlassianAccessibleResources } from "@/src/application/lib/integrations/atlassian";
 import { MongoDBOAuthTokensRepository } from "@/src/infrastructure/repositories/mongodb.oauth-tokens.repository";
+import { triggerBackgroundSync } from "@/app/api/c/[projectId]/sync/route";
 
 const oauthTokensRepository = new MongoDBOAuthTokensRepository();
 
@@ -8,6 +9,7 @@ const oauthTokensRepository = new MongoDBOAuthTokensRepository();
  * GET /api/integrations/atlassian/callback
  * 
  * Handles the Atlassian OAuth callback after user authorizes the app.
+ * Automatically triggers sync in the background after successful connection.
  */
 export async function GET(req: NextRequest): Promise<Response> {
     const code = req.nextUrl.searchParams.get('code');
@@ -81,6 +83,10 @@ export async function GET(req: NextRequest): Promise<Response> {
                 },
             });
         }
+
+        // Trigger background sync to ingest Jira and Confluence data immediately
+        console.log('[Atlassian Callback] Triggering background sync...');
+        triggerBackgroundSync(projectId, 'atlassian');
 
         // Redirect back to setup page with success
         return Response.redirect(`${process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000'}/c/${projectId}/setup?connected=atlassian`);

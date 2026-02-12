@@ -56,6 +56,13 @@ export interface IKnowledgeDocumentsRepository {
     deleteByProjectId(projectId: string): Promise<void>;
     deleteByProvider(projectId: string, provider: string): Promise<void>;
     
+    // Get all documents for a provider (for embedding generation)
+    findByProjectAndProvider(
+        projectId: string,
+        provider: string,
+        options?: { limit?: number }
+    ): Promise<{ items: z.infer<typeof KnowledgeDocument>[] }>;
+    
     // Stats
     countByProjectId(
         projectId: string,

@@ -2,12 +2,22 @@ import { SlackClient } from "@/src/application/lib/integrations/slack";
 import { IOAuthTokensRepository } from "@/src/application/repositories/oauth-tokens.repository.interface";
 import { IKnowledgeDocumentsRepository } from "@/src/application/repositories/knowledge-documents.repository.interface";
 import { IKnowledgeEntitiesRepository } from "@/src/application/repositories/knowledge-entities.repository.interface";
+import { ISyncStateRepository } from "@/src/application/repositories/sync-state.repository.interface";
 import { 
     SlackUserType, 
     SlackChannelType, 
     SlackMessageType 
 } from "@/src/application/lib/integrations/slack/types";
 import { PrefixLogger } from "@/app/lib/utils";
+import { embedKnowledgeDocuments, ensureKnowledgeCollection } from "@/src/application/lib/knowledge";
+import { KnowledgeDocumentType } from "@/src/entities/models/knowledge-document";
+import { MongoDBSyncStateRepository } from "@/src/infrastructure/repositories/mongodb.sync-state.repository";
+import { 
+    MessageForClustering, 
+    TopicCluster, 
+    clusterChannelMessages, 
+    createConversationSummaryContent 
+} from "@/src/application/lib/knowledge/topic-clustering";
 
 export interface SlackSyncOptions {
     projectId: string;
@@ -17,12 +27,19 @@ export interface SlackSyncOptions {
     includePrivate?: boolean;
     // Whether to sync thread replies
     includeThreadReplies?: boolean;
+    // Whether to generate embeddings (default: true)
+    generateEmbeddings?: boolean;
+    // Force full sync even if we have previous sync state
+    fullSync?: boolean;
+    // Whether to create topic-clustered conversation summaries (default: true)
+    createConversationSummaries?: boolean;
 }
 
 export class SlackSyncWorker {
     private oauthTokensRepository: IOAuthTokensRepository;
     private knowledgeDocumentsRepository: IKnowledgeDocumentsRepository;
     private knowledgeEntitiesRepository: IKnowledgeEntitiesRepository;
+    private syncStateRepository: ISyncStateRepository;
     private logger: PrefixLogger;
 
     constructor(
@@ -34,6 +51,7 @@ export class SlackSyncWorker {
         this.oauthTokensRepository = oauthTokensRepository;
         this.knowledgeDocumentsRepository = knowledgeDocumentsRepository;
         this.knowledgeEntitiesRepository = knowledgeEntitiesRepository;
+        this.syncStateRepository = new MongoDBSyncStateRepository();
         this.logger = logger || new PrefixLogger('slack-sync');
     }
 
@@ -42,48 +60,128 @@ export class SlackSyncWorker {
         channels: number;
         messages: number;
         threads: number;
+        conversations: number;
+        embedded: number;
     }> {
-        const { projectId, messageDays = 7, includePrivate = true, includeThreadReplies = true } = options;
+        const { projectId, messageDays = 7, includePrivate = true, includeThreadReplies = true, generateEmbeddings = true, fullSync = false, createConversationSummaries = true } = options;
         
         this.logger.log(`Starting Slack sync for project ${projectId}`);
 
-        // Get OAuth token
-        const token = await this.oauthTokensRepository.fetchByProjectAndProvider(projectId, 'slack');
-        if (!token) {
-            throw new Error('Slack not connected for this project');
+        // Update sync state to 'syncing'
+        await this.syncStateRepository.upsert(projectId, 'slack', {
+            status: 'syncing',
+            lastError: null,
+        });
+
+        try {
+            // Get OAuth token
+            const token = await this.oauthTokensRepository.fetchByProjectAndProvider(projectId, 'slack');
+            if (!token) {
+                throw new Error('Slack not connected for this project');
+            }
+
+            const client = new SlackClient(token.accessToken, token.metadata?.teamId);
+
+            let stats = {
+                users: 0,
+                channels: 0,
+                messages: 0,
+                threads: 0,
+                conversations: 0,
+                embedded: 0,
+            };
+
+            // Ensure embedding collection exists
+            if (generateEmbeddings) {
+                await ensureKnowledgeCollection(this.logger);
+            }
+
+            // Get previous sync state for incremental sync
+            const prevState = await this.syncStateRepository.fetch(projectId, 'slack');
+            
+            // Determine oldest message timestamp to sync from
+            let oldest: Date;
+            if (!fullSync && prevState?.lastCursor) {
+                // Incremental sync: start from last cursor
+                oldest = new Date(parseFloat(prevState.lastCursor) * 1000);
+                this.logger.log(`Incremental sync from: ${oldest.toISOString()}`);
+            } else {
+                // Full sync: go back messageDays
+                oldest = new Date();
+                oldest.setDate(oldest.getDate() - messageDays);
+                this.logger.log(`Full sync from: ${oldest.toISOString()}`);
+            }
+
+            // Sync users
+            this.logger.log('Syncing users...');
+            stats.users = await this.syncUsers(client, projectId);
+            this.logger.log(`Synced ${stats.users} users`);
+
+            // Sync channels
+            this.logger.log('Syncing channels...');
+            const channelTypes = includePrivate ? 'public_channel,private_channel' : 'public_channel';
+            stats.channels = await this.syncChannels(client, projectId, channelTypes);
+            this.logger.log(`Synced ${stats.channels} channels`);
+
+            // Auto-join public channels to ensure we can read message history
+            this.logger.log('Joining public channels...');
+            const { joined, failed } = await client.joinAllPublicChannels();
+            if (joined > 0) {
+                this.logger.log(`Joined ${joined} channels (${failed} could not be joined)`);
+            }
+
+            // Sync messages
+            this.logger.log('Syncing messages...');
+            const { messages, threads, latestTimestamp } = await this.syncMessages(client, projectId, oldest, includeThreadReplies);
+            stats.messages = messages;
+            stats.threads = threads;
+            this.logger.log(`Synced ${stats.messages} messages and ${stats.threads} threads`);
+
+            // Create conversation summaries by clustering related messages
+            if (createConversationSummaries && stats.messages > 0) {
+                this.logger.log('Creating conversation summaries...');
+                stats.conversations = await this.createConversationSummaries(projectId);
+                this.logger.log(`Created ${stats.conversations} conversation summaries`);
+            }
+
+            // Generate embeddings for all Slack documents
+            if (generateEmbeddings) {
+                this.logger.log(`Fetching all Slack documents for embedding...`);
+                const { items: slackDocs } = await this.knowledgeDocumentsRepository.findByProjectAndProvider(projectId, 'slack');
+                
+                if (slackDocs.length > 0) {
+                    this.logger.log(`Generating embeddings for ${slackDocs.length} documents...`);
+                    const embeddingResults = await embedKnowledgeDocuments(slackDocs, this.logger);
+                    stats.embedded = embeddingResults.filter(r => r.success).reduce((sum, r) => sum + r.chunksCreated, 0);
+                    this.logger.log(`Created ${stats.embedded} embedding chunks`);
+                }
+            }
+
+            // Update sync state with success
+            const docCount = await this.knowledgeDocumentsRepository.countByProjectId(projectId, { provider: 'slack' });
+            await this.syncStateRepository.upsert(projectId, 'slack', {
+                status: 'idle',
+                lastSyncedAt: new Date().toISOString(),
+                lastCursor: latestTimestamp || prevState?.lastCursor || null,
+                totalDocuments: docCount,
+                totalEmbeddings: stats.embedded,
+                consecutiveErrors: 0,
+                lastError: null,
+            });
+
+            this.logger.log(`Slack sync completed for project ${projectId}`);
+            return stats;
+        } catch (error) {
+            // Update sync state with error
+            const prevState = await this.syncStateRepository.fetch(projectId, 'slack');
+            await this.syncStateRepository.upsert(projectId, 'slack', {
+                status: 'error',
+                lastError: error instanceof Error ? error.message : String(error),
+                consecutiveErrors: (prevState?.consecutiveErrors || 0) + 1,
+            });
+            
+            throw error;
         }
-
-        const client = new SlackClient(token.accessToken, token.metadata?.teamId);
-
-        let stats = {
-            users: 0,
-            channels: 0,
-            messages: 0,
-            threads: 0,
-        };
-
-        // Sync users
-        this.logger.log('Syncing users...');
-        stats.users = await this.syncUsers(client, projectId);
-        this.logger.log(`Synced ${stats.users} users`);
-
-        // Sync channels
-        this.logger.log('Syncing channels...');
-        const channelTypes = includePrivate ? 'public_channel,private_channel' : 'public_channel';
-        stats.channels = await this.syncChannels(client, projectId, channelTypes);
-        this.logger.log(`Synced ${stats.channels} channels`);
-
-        // Sync messages
-        this.logger.log('Syncing messages...');
-        const oldest = new Date();
-        oldest.setDate(oldest.getDate() - messageDays);
-        const { messages, threads } = await this.syncMessages(client, projectId, oldest, includeThreadReplies);
-        stats.messages = messages;
-        stats.threads = threads;
-        this.logger.log(`Synced ${stats.messages} messages and ${stats.threads} threads`);
-
-        this.logger.log(`Slack sync completed for project ${projectId}`);
-        return stats;
     }
 
     private async syncUsers(client: SlackClient, projectId: string): Promise<number> {
@@ -302,9 +400,10 @@ export class SlackSyncWorker {
         projectId: string, 
         oldest: Date,
         includeThreadReplies: boolean
-    ): Promise<{ messages: number; threads: number }> {
+    ): Promise<{ messages: number; threads: number; latestTimestamp: string | null }> {
         let messageCount = 0;
         let threadCount = 0;
+        let latestTimestamp: string | null = null;
 
         // Get all channels
         for await (const channel of client.listAllChannels()) {
@@ -319,9 +418,22 @@ export class SlackSyncWorker {
                     await this.upsertSlackMessage(projectId, channel, message);
                     messageCount++;
 
+                    // Track the latest timestamp for incremental sync
+                    if (!latestTimestamp || message.ts > latestTimestamp) {
+                        latestTimestamp = message.ts;
+                    }
+
                     // Sync thread replies if this is a thread parent
                     if (includeThreadReplies && message.reply_count && message.reply_count > 0 && message.thread_ts) {
                         const replies = await client.getAllThreadReplies(channel.id, message.thread_ts);
+                        
+                        // If any message in the thread involves PidraxBot, skip the entire thread
+                        const threadHasBot = replies.some(r => SlackSyncWorker.isBotRelatedMessage(r));
+                        if (threadHasBot) {
+                            this.logger.log(`[Bot Filter] Skipping entire thread in #${channel.name} (thread_ts: ${message.thread_ts}) — contains bot interaction`);
+                            continue;
+                        }
+                        
                         for (const reply of replies) {
                             // Skip the parent message (it's included in replies)
                             if (reply.ts === message.thread_ts) continue;
@@ -329,6 +441,11 @@ export class SlackSyncWorker {
 
                             await this.upsertSlackMessage(projectId, channel, reply, message.ts);
                             threadCount++;
+
+                            // Track the latest timestamp
+                            if (!latestTimestamp || reply.ts > latestTimestamp) {
+                                latestTimestamp = reply.ts;
+                            }
                         }
                     }
                 }
@@ -337,7 +454,37 @@ export class SlackSyncWorker {
             }
         }
 
-        return { messages: messageCount, threads: threadCount };
+        return { messages: messageCount, threads: threadCount, latestTimestamp };
+    }
+
+    /**
+     * Check if a message should be excluded from ingestion.
+     * Filters:
+     *   - Messages authored by PidraxBot (bot_id, user ID, subtype)
+     *   - Messages that mention/tag PidraxBot (someone asking the bot a question)
+     *   - Messages containing the bot's name
+     * Returns true if the message should be SKIPPED.
+     */
+    private static isBotRelatedMessage(message: { bot_id?: string; user?: string; subtype?: string; text?: string }): boolean {
+        // 1. Authored by a bot (bot_id field set by Slack API)
+        if (message.bot_id) return true;
+
+        // 2. From known PidraxBot user ID
+        if (message.user === 'U0ADKQNTY7P') return true;
+
+        // 3. Is a bot_message subtype
+        if (message.subtype === 'bot_message') return true;
+
+        // 4. Message tags/mentions PidraxBot (someone asking it a question)
+        const text = message.text || '';
+        if (text.includes('<@U0ADKQNTY7P>')) return true;
+
+        // 5. Message contains the bot name (any casing)
+        const lower = text.toLowerCase();
+        if (lower.includes('pidraxbot')) return true;
+        if (lower.includes('pidrax knowledge bot')) return true;
+
+        return false;
     }
 
     private async upsertSlackMessage(
@@ -346,11 +493,22 @@ export class SlackSyncWorker {
         message: SlackMessageType,
         parentTs?: string
     ): Promise<void> {
+        // Skip messages authored by PidraxBot or mentioning/tagging PidraxBot
+        if (SlackSyncWorker.isBotRelatedMessage(message)) {
+            this.logger.log(`[Bot Filter] Skipping bot-related message in #${channel.name}: ${(message.text || '').substring(0, 60)}...`);
+            return;
+        }
+        
+        const content = message.text || '';
         const sourceId = `${channel.id}:${message.ts}`;
         
         const existing = await this.knowledgeDocumentsRepository.findBySourceId(projectId, 'slack', sourceId);
+        // Construct Slack message URL (format: https://workspace.slack.com/archives/CHANNEL/pTIMESTAMP)
+        // Timestamp needs to have the dot removed for the URL
+        const messageUrl = message.ts 
+            ? `https://slack.com/archives/${channel.id}/p${message.ts.replace('.', '')}`
+            : undefined;
         
-        const content = message.text || '';
         const metadata = {
             channelId: channel.id,
             channelName: channel.name,
@@ -360,6 +518,7 @@ export class SlackSyncWorker {
             reactions: message.reactions?.map(r => ({ name: r.name, count: r.count })),
             mentions: this.extractMentions(message.text || ''),
             isThreadReply: !!parentTs,
+            url: messageUrl,
         };
 
         // Calculate parent document ID if this is a thread reply
@@ -406,5 +565,143 @@ export class SlackSyncWorker {
             mentions.push(match[1]);
         }
         return mentions;
+    }
+
+    /**
+     * Create conversation summary documents by clustering related messages
+     */
+    private async createConversationSummaries(projectId: string): Promise<number> {
+        // Get all Slack messages
+        const { items: allDocs } = await this.knowledgeDocumentsRepository.findByProjectAndProvider(projectId, 'slack');
+        
+        // First, delete existing conversation summaries so we rebuild them fresh
+        const existingConversations = allDocs.filter(doc => doc.sourceType === 'slack_conversation');
+        if (existingConversations.length > 0) {
+            this.logger.log(`Deleting ${existingConversations.length} existing conversation summaries...`);
+            for (const conv of existingConversations) {
+                await this.knowledgeDocumentsRepository.delete(conv.id);
+            }
+        }
+        
+        // Filter to only messages, excluding any that mention/tag PidraxBot
+        const messageDocs = allDocs.filter(doc => {
+            if (doc.sourceType !== 'slack_message' && doc.sourceType !== 'slack_thread') return false;
+            const content = (doc.content || '').toLowerCase();
+            if (content.includes('<@u0adkqnty7p>') || content.includes('pidraxbot') || content.includes('pidrax knowledge bot')) {
+                this.logger.log(`[Bot Filter] Excluding bot-related doc from conversation summaries: ${doc.title}`);
+                return false;
+            }
+            return true;
+        });
+        
+        if (messageDocs.length === 0) {
+            return 0;
+        }
+
+        // Build a map of docId -> url for attaching to conversation summaries
+        const docUrlMap = new Map<string, string>();
+        for (const doc of messageDocs) {
+            if (doc.metadata?.url) {
+                docUrlMap.set(doc.id, doc.metadata.url);
+            }
+        }
+
+        // Convert to clustering format
+        const messages: MessageForClustering[] = messageDocs.map(doc => ({
+            id: doc.id,
+            content: doc.content,
+            channelId: doc.metadata?.channelId || '',
+            channelName: doc.metadata?.channelName || '',
+            userId: doc.metadata?.userId,
+            timestamp: new Date(doc.sourceCreatedAt || doc.syncedAt),
+            threadTs: doc.metadata?.threadTs,
+            isThreadReply: doc.metadata?.isThreadReply || false,
+            parentSourceId: doc.parentSourceId,
+        }));
+
+        // Group by channel first
+        const byChannel = new Map<string, MessageForClustering[]>();
+        for (const msg of messages) {
+            if (!byChannel.has(msg.channelId)) {
+                byChannel.set(msg.channelId, []);
+            }
+            byChannel.get(msg.channelId)!.push(msg);
+        }
+
+        let totalConversations = 0;
+
+        // Process each channel
+        for (const [channelId, channelMessages] of byChannel) {
+            if (channelMessages.length < 2) continue; // Need at least 2 messages for a conversation
+            
+            this.logger.log(`Clustering ${channelMessages.length} messages from channel ${channelId}...`);
+            
+            try {
+                // Cluster messages by topic
+                const clusters = await clusterChannelMessages(channelMessages, {
+                    batchSize: 15,
+                    useLLM: true,
+                }, this.logger);
+                
+                // Create conversation summary documents for clusters with 2+ messages
+                for (const cluster of clusters) {
+                    if (cluster.messages.length < 2) continue;
+                    
+                    const sourceId = `conversation:${cluster.id}`;
+                    
+                    // Check if this conversation already exists
+                    const existing = await this.knowledgeDocumentsRepository.findBySourceId(projectId, 'slack', sourceId);
+                    
+                    const content = createConversationSummaryContent(cluster);
+                    
+                    // Collect message URLs for this conversation
+                    const messageUrls = cluster.messages
+                        .map(m => docUrlMap.get(m.id))
+                        .filter((url): url is string => !!url);
+                    
+                    const metadata = {
+                        clusterId: cluster.id,
+                        topic: cluster.topic,
+                        channelId: cluster.channelId,
+                        channelName: cluster.channelName,
+                        messageCount: cluster.messages.length,
+                        messageIds: cluster.messages.map(m => m.id),
+                        messageUrls, // URLs of individual messages in this conversation
+                        url: messageUrls[0], // Primary URL for the conversation (first message)
+                        startTime: cluster.startTime.toISOString(),
+                        endTime: cluster.endTime.toISOString(),
+                    };
+                    
+                    if (existing) {
+                        // Update if content changed
+                        if (existing.content !== content) {
+                            await this.knowledgeDocumentsRepository.update(existing.id, {
+                                content,
+                                metadata,
+                                sourceUpdatedAt: new Date().toISOString(),
+                            });
+                        }
+                    } else {
+                        await this.knowledgeDocumentsRepository.create({
+                            projectId,
+                            provider: 'slack',
+                            sourceType: 'slack_conversation',
+                            sourceId,
+                            title: `Conversation: ${cluster.topic} in #${cluster.channelName}`,
+                            content,
+                            metadata,
+                            entityRefs: [],
+                            syncedAt: new Date().toISOString(),
+                            sourceCreatedAt: cluster.startTime.toISOString(),
+                        });
+                        totalConversations++;
+                    }
+                }
+            } catch (error) {
+                this.logger.log(`Error clustering channel ${channelId}: ${error}`);
+            }
+        }
+
+        return totalConversations;
     }
 }

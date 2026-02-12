@@ -88,4 +88,33 @@ export class MongoDBOAuthTokensRepository implements IOAuthTokensRepository {
     async deleteByProjectId(projectId: string): Promise<void> {
         await this.collection.deleteMany({ projectId });
     }
+
+    async deleteByProjectAndProvider(
+        projectId: string, 
+        provider: 'slack' | 'atlassian'
+    ): Promise<{ deletedCount: number }> {
+        const result = await this.collection.deleteMany({ projectId, provider });
+        return { deletedCount: result.deletedCount || 0 };
+    }
+
+    async findByProviderMetadata(
+        provider: 'slack' | 'atlassian',
+        metadataKey: string,
+        metadataValue: string
+    ): Promise<Array<z.infer<typeof OAuthToken>>> {
+        const query = {
+            provider,
+            [`metadata.${metadataKey}`]: metadataValue,
+        };
+
+        const docs = await this.collection.find(query).toArray();
+        
+        return docs.map(doc => {
+            const { _id, ...rest } = doc;
+            return {
+                ...rest,
+                id: _id.toString(),
+            };
+        });
+    }
 }

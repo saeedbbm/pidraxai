@@ -1,110 +1,199 @@
-import { NextRequest } from "next/server";
-import { z } from "zod";
-import { container } from "@/di/container";
-import { IProjectsRepository } from "@/src/application/repositories/projects.repository.interface";
-import { getConnectedAccount } from "@/src/application/lib/composio/composio";
-import { ComposioConnectedAccount } from "@/src/entities/models/project";
+/**
+ * Sync API - Triggers background sync for integrations
+ * 
+ * POST /api/c/[projectId]/sync
+ * Body: { provider?: 'slack' | 'jira' | 'confluence' | 'all' }
+ */
 
-const SyncRequest = z.object({
-    toolkitSlug: z.string(),
-});
+import { NextRequest, NextResponse } from "next/server";
+import { MongoDBOAuthTokensRepository } from "@/src/infrastructure/repositories/mongodb.oauth-tokens.repository";
+import { MongoDBKnowledgeDocumentsRepository } from "@/src/infrastructure/repositories/mongodb.knowledge-documents.repository";
+import { MongoDBKnowledgeEntitiesRepository } from "@/src/infrastructure/repositories/mongodb.knowledge-entities.repository";
+import { SlackSyncWorker } from "@/src/application/workers/sync/slack.sync";
+import { JiraSyncWorker } from "@/src/application/workers/sync/jira.sync";
+import { ConfluenceSyncWorker } from "@/src/application/workers/sync/confluence.sync";
+import { getValidAtlassianToken } from "@/src/application/lib/integrations/atlassian";
+import { PrefixLogger } from "@/app/lib/utils";
+
+const oauthTokensRepository = new MongoDBOAuthTokensRepository();
+const knowledgeDocumentsRepository = new MongoDBKnowledgeDocumentsRepository();
+const knowledgeEntitiesRepository = new MongoDBKnowledgeEntitiesRepository();
+
+const slackSyncWorker = new SlackSyncWorker(
+    oauthTokensRepository,
+    knowledgeDocumentsRepository,
+    knowledgeEntitiesRepository,
+    new PrefixLogger('api-slack-sync')
+);
+
+const jiraSyncWorker = new JiraSyncWorker(
+    oauthTokensRepository,
+    knowledgeDocumentsRepository,
+    knowledgeEntitiesRepository,
+    new PrefixLogger('api-jira-sync')
+);
+
+const confluenceSyncWorker = new ConfluenceSyncWorker(
+    oauthTokensRepository,
+    knowledgeDocumentsRepository,
+    knowledgeEntitiesRepository,
+    new PrefixLogger('api-confluence-sync')
+);
+
+// Allow long-running syncs
+export const maxDuration = 300; // 5 minutes
 
 export async function POST(
     req: NextRequest,
     { params }: { params: Promise<{ projectId: string }> }
 ): Promise<Response> {
     const { projectId } = await params;
+    const body = await req.json().catch(() => ({}));
+    const provider = body.provider || 'all';
+    const fullSync = body.fullSync || false; // Force full sync ignoring previous state
 
-    // Parse request
-    let data;
-    try {
-        const body = await req.json();
-        data = SyncRequest.parse(body);
-    } catch (e) {
-        return Response.json({ error: "Invalid request" }, { status: 400 });
-    }
+    console.log(`[Sync API] Starting sync for project ${projectId}, provider: ${provider}, fullSync: ${fullSync}`);
 
-    const { toolkitSlug } = data;
+    const results: Record<string, any> = {};
 
     try {
-        console.log(`[Sync] Starting sync for project=${projectId}, toolkit=${toolkitSlug}`);
-        
-        const projectsRepository = container.resolve<IProjectsRepository>('projectsRepository');
-        const project = await projectsRepository.fetch(projectId);
-        
-        if (!project) {
-            console.log(`[Sync] Project not found: ${projectId}`);
-            return Response.json({ error: "Project not found" }, { status: 404 });
+        // Sync Slack
+        if (provider === 'all' || provider === 'slack') {
+            const slackToken = await oauthTokensRepository.fetchByProjectAndProvider(projectId, 'slack');
+            if (slackToken) {
+                try {
+                    console.log('[Sync API] Starting Slack sync...');
+                    const slackStats = await slackSyncWorker.sync({
+                        projectId,
+                        messageDays: 30, // Sync last 30 days
+                        includePrivate: true,
+                        includeThreadReplies: true,
+                        generateEmbeddings: true,
+                        fullSync, // Force full sync if requested
+                        createConversationSummaries: true, // Create topic clusters
+                    });
+                    results.slack = { success: true, stats: slackStats };
+                    console.log('[Sync API] Slack sync completed:', slackStats);
+                } catch (error) {
+                    console.error('[Sync API] Slack sync failed:', error);
+                    results.slack = { success: false, error: String(error) };
+                }
+            } else {
+                results.slack = { success: false, error: 'Not connected' };
+            }
         }
 
-        const account = project.composioConnectedAccounts?.[toolkitSlug];
-        if (!account) {
-            console.log(`[Sync] No connected account found for toolkit: ${toolkitSlug}`);
-            console.log(`[Sync] Available toolkits: ${Object.keys(project.composioConnectedAccounts || {}).join(', ')}`);
-            return Response.json({ 
-                error: "No connection found for this toolkit",
-                availableToolkits: Object.keys(project.composioConnectedAccounts || {}),
-            }, { status: 404 });
+        // Sync Jira
+        if (provider === 'all' || provider === 'jira') {
+            const atlassianToken = await getValidAtlassianToken(projectId);
+            if (atlassianToken && atlassianToken.metadata?.cloudId) {
+                try {
+                    console.log('[Sync API] Starting Jira sync...');
+                    const jiraStats = await jiraSyncWorker.sync({
+                        projectId,
+                        issueDays: 30, // Sync last 30 days
+                        includeComments: true,
+                        generateEmbeddings: true,
+                    });
+                    results.jira = { success: true, stats: jiraStats };
+                    console.log('[Sync API] Jira sync completed:', jiraStats);
+                } catch (error) {
+                    console.error('[Sync API] Jira sync failed:', error);
+                    results.jira = { success: false, error: String(error) };
+                }
+            } else {
+                results.jira = { success: false, error: 'Not connected' };
+            }
         }
 
-        console.log(`[Sync] Current account status: ${account.status}, id: ${account.id}`);
-
-        // If already active, return immediately
-        if (account.status === 'ACTIVE') {
-            console.log(`[Sync] Account already active`);
-            return Response.json({ 
-                status: 'ACTIVE',
-                message: 'Already connected',
-            });
+        // Sync Confluence
+        if (provider === 'all' || provider === 'confluence') {
+            const atlassianToken = await getValidAtlassianToken(projectId);
+            if (atlassianToken && atlassianToken.metadata?.cloudId) {
+                try {
+                    console.log('[Sync API] Starting Confluence sync...');
+                    const confluenceStats = await confluenceSyncWorker.sync({
+                        projectId,
+                        includeArchived: false,
+                        generateEmbeddings: true,
+                    });
+                    results.confluence = { success: true, stats: confluenceStats };
+                    console.log('[Sync API] Confluence sync completed:', confluenceStats);
+                } catch (error) {
+                    console.error('[Sync API] Confluence sync failed:', error);
+                    results.confluence = { success: false, error: String(error) };
+                }
+            } else {
+                results.confluence = { success: false, error: 'Not connected' };
+            }
         }
 
-        // Fetch latest status from Composio
-        console.log(`[Sync] Fetching status from Composio for account: ${account.id}`);
-        const composioAccount = await getConnectedAccount(account.id);
-        console.log(`[Sync] Composio returned status: ${composioAccount.status}`);
-
-        // Map Composio status to our status
-        let newStatus: 'INITIATED' | 'ACTIVE' | 'FAILED';
-        switch (composioAccount.status) {
-            case 'ACTIVE':
-                newStatus = 'ACTIVE';
-                break;
-            case 'INITIALIZING':
-            case 'INITIATED':
-                newStatus = 'INITIATED';
-                break;
-            default:
-                newStatus = 'FAILED';
-        }
-
-        // Update the account if status changed
-        if (newStatus !== account.status) {
-            console.log(`[Sync] Status changed from ${account.status} to ${newStatus}, updating...`);
-            
-            const updated: z.infer<typeof ComposioConnectedAccount> = {
-                ...account,
-                status: newStatus,
-                lastUpdatedAt: new Date().toISOString(),
-            };
-
-            await projectsRepository.addComposioConnectedAccount(projectId, {
-                toolkitSlug,
-                data: updated,
-            });
-
-            console.log(`[Sync] Account updated successfully`);
-        }
-
-        return Response.json({
-            status: newStatus,
-            previousStatus: account.status,
-            composioStatus: composioAccount.status,
-            message: newStatus === 'ACTIVE' ? 'Connected successfully!' : `Status: ${newStatus}`,
+        return NextResponse.json({
+            success: true,
+            results,
         });
     } catch (error) {
-        console.error("[Sync] Error:", error);
-        return Response.json({ 
-            error: error instanceof Error ? error.message : "Sync failed",
+        console.error('[Sync API] Sync failed:', error);
+        return NextResponse.json({
+            success: false,
+            error: String(error),
+            results,
         }, { status: 500 });
     }
+}
+
+/**
+ * Trigger sync in the background without waiting for completion.
+ * This is used by OAuth callbacks to start sync immediately after connection.
+ */
+export async function triggerBackgroundSync(
+    projectId: string,
+    provider: 'slack' | 'atlassian'
+): Promise<void> {
+    console.log(`[Sync API] Triggering background sync for ${provider}...`);
+
+    // Use setImmediate to run sync after the current request completes
+    setImmediate(async () => {
+        try {
+            if (provider === 'slack') {
+                const slackToken = await oauthTokensRepository.fetchByProjectAndProvider(projectId, 'slack');
+                if (slackToken) {
+                    console.log('[Sync API] Background Slack sync starting...');
+                    await slackSyncWorker.sync({
+                        projectId,
+                        messageDays: 30,
+                        includePrivate: true,
+                        includeThreadReplies: true,
+                        generateEmbeddings: true,
+                        createConversationSummaries: true,
+                    });
+                    console.log('[Sync API] Background Slack sync completed');
+                }
+            } else if (provider === 'atlassian') {
+                const atlassianToken = await getValidAtlassianToken(projectId);
+                if (atlassianToken && atlassianToken.metadata?.cloudId) {
+                    // Sync Jira first
+                    console.log('[Sync API] Background Jira sync starting...');
+                    await jiraSyncWorker.sync({
+                        projectId,
+                        issueDays: 30,
+                        includeComments: true,
+                        generateEmbeddings: true,
+                    });
+                    console.log('[Sync API] Background Jira sync completed');
+
+                    // Then Confluence
+                    console.log('[Sync API] Background Confluence sync starting...');
+                    await confluenceSyncWorker.sync({
+                        projectId,
+                        includeArchived: false,
+                        generateEmbeddings: true,
+                    });
+                    console.log('[Sync API] Background Confluence sync completed');
+                }
+            }
+        } catch (error) {
+            console.error(`[Sync API] Background ${provider} sync failed:`, error);
+        }
+    });
 }

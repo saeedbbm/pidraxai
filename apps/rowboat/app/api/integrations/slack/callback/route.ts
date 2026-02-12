@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { exchangeSlackCodeForTokens } from "@/src/application/lib/integrations/slack";
 import { MongoDBOAuthTokensRepository } from "@/src/infrastructure/repositories/mongodb.oauth-tokens.repository";
+import { triggerBackgroundSync } from "@/app/api/c/[projectId]/sync/route";
 
 const oauthTokensRepository = new MongoDBOAuthTokensRepository();
 
@@ -8,6 +9,7 @@ const oauthTokensRepository = new MongoDBOAuthTokensRepository();
  * GET /api/integrations/slack/callback
  * 
  * Handles the Slack OAuth callback after user authorizes the app.
+ * Automatically triggers sync in the background after successful connection.
  */
 export async function GET(req: NextRequest): Promise<Response> {
     const code = req.nextUrl.searchParams.get('code');
@@ -65,6 +67,10 @@ export async function GET(req: NextRequest): Promise<Response> {
                 },
             });
         }
+
+        // Trigger background sync to ingest Slack data immediately
+        console.log('[Slack Callback] Triggering background sync...');
+        triggerBackgroundSync(projectId, 'slack');
 
         // Redirect back to setup page with success
         return Response.redirect(`${process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000'}/c/${projectId}/setup?connected=slack`);
